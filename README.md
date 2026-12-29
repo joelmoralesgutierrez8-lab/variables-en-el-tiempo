@@ -31,7 +31,7 @@ En problemas con orden temporal como detección de fraude, **particionar entrena
 
 Al evaluar el mismo modelo ([`HistGradientBoostingClassifier`](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html), `max_iter=200`, `learning_rate=0.05`, promedio de 3 semillas) bajo cinco configuraciones controladas:
 
-- **El espejismo (`A` → `A en producción`):** un modelo entrenado con promedios de toda la tabla promete **0.9813 de ROC-AUC** (`0.4189` AP), pero al evaluarse en producción con el pasado realmente conocido cae a **0.7648 de ROC-AUC** (**−0.2165**) y **0.1453 de Precisión Media** (**−0.2736**), prácticamente igual que no usar ninguna variable histórica (**Clave 0**: `0.1353` AP).
+- **El espejismo (`A` → `A en producción`):** un modelo entrenado con promedios de toda la tabla promete **0.9813 de ROC-AUC** (`0.4189` AP), pero al evaluarse en producción con el pasado realmente conocido cae a **0.7648 ± 0.045 de ROC-AUC** (**−0.2165**; media ± desviación estándar entre 3 semillas) y **0.1453 de Precisión Media** (**−0.2736**), prácticamente igual que no usar ninguna variable histórica (**Clave 0**: `0.1353` AP).
 - **La fuga sutil (`B` vs. `C`):** calcular ventanas temporales correctas pero olvidando la demora de 7 días en confirmar el fraude infla artificialmente el rendimiento a **0.9850 de ROC-AUC** y **0.8926 de AP** (+0.0833 AUC y +0.1693 AP de ventaja ilusoria).
 - **El modelo honesto (`C`):** entrenado y servido con la biblioteca `pit` (ventanas de 1, 7 y 30 días, demora 0 para montos de cliente y demora 7 días para riesgo de terminal) entrega **0.9017 de ROC-AUC** y **0.7233 de AP** en agosto —confirmado en septiembre con **0.9019 / 0.7278**—, superando al modelo con fuga en producción por **+0.1369 en ROC-AUC** y **5× en Precisión Media**.
 
@@ -409,7 +409,7 @@ Por eso el AP distingue mejor a los modelos cuando el fraude es tan raro.
 |---|---|---|---:|---:|---:|---:|---|
 | **0** | Solo la transacción (3 vars) | Lo mismo | 0.6362 | 0.1353 | 0.6431 | 0.1307 | ¿Aportan algo las variables históricas? |
 | **A** | Promedios/conteos de toda la tabla | Lo mismo (fuga) | 0.9813 | 0.4189 | 0.9782 | 0.4011 | El desempeño inflado que presumirías |
-| **A en producción** | Promedios/conteos de toda la tabla | Esas columnas, solo pasado conocido | **0.7648** | **0.1453** | **0.7666** | **0.1520** | El desempeño que de verdad entregarías |
+| **A en producción** | Promedios/conteos de toda la tabla | Esas columnas, solo pasado conocido | **0.7648 ± 0.045** | **0.1453** | **0.7666 ± 0.037** | **0.1520** | El desempeño que de verdad entregarías |
 | **B** | Ventanas 1/7/30d **sin demora** | Lo mismo (fuga sutil) | 0.9850 | 0.8926 | 0.9851 | 0.9023 | ¿Cuánto infla la fuga sutil de etiquetas? |
 | **C** | Ventanas 1/7/30d **con demora 7d** | Lo mismo (**modelo honesto**) | **0.9017** | **0.7233** | **0.9019** | **0.7278** | El modelo honesto utilizable en producción |
 
@@ -426,12 +426,14 @@ Por eso el AP distingue mejor a los modelos cuando el fraude es tan raro.
 \end{aligned}
 ```
 
+**Variación entre semillas.** El ROC-AUC de `A en producción` cambia mucho según la semilla (desviación estándar de 0.045 en agosto y 0.037 en septiembre), mientras que el de los otros cuatro modelos varía 0.0024 o menos. Su caída es grande, pero su valor exacto es incierto: conviene leerlo como 0.765 ± 0.045. Las desviaciones de todas las métricas están en [`reports/fase7_resultados.csv`](reports/fase7_resultados.csv).
+
 ### Explicación de cada diferencia
 
 1. **`A` prometido (`0.9813` / `0.4189`) → `A en producción` (`0.7648` / `0.1453`):** la brecha real entre el cuaderno y producción es de **−0.2165 en ROC-AUC** y **−0.2736 en Precisión Media**. Aunque su ROC-AUC de `0.765` podría parecer razonable a simple vista, su Precisión Media (`0.145`) queda prácticamente empatada con el modelo `0` sin historia (`0.135`): con 0.89% de fraude en agosto, eso se traduce en bloquear a demasiados clientes legítimos por cada fraude detectado. La causa es doble: en producción desaparece el futuro y aparece *train-serving skew* (se entrenó con promedios estables de 183 días y en producción recibe acumulados parciales rezagados).
 2. **`B` (`0.9850` / `0.8926`) → `C` (`0.9017` / `0.7233`):** cuantifica el efecto puro de la **fuga sutil por ignorar la demora de etiqueta**: **+0.0833 en ROC-AUC** y **+0.1693 en AP** imposibles de obtener en la realidad. Como una terminal comprometida genera fraude durante 28 días seguidos, leer etiquetas sin demora permite a `B` atrapar el compromiso desde el día 2; en producción esas etiquetas aún no están confirmadas.
 3. **`A en producción` (`0.7648` / `0.1453`) → `C` (`0.9017` / `0.7233`):** el modelo honesto **gana en ambas métricas**, superando a `A en producción` en **+0.1369 de ROC-AUC** y multiplicando por **5× su Precisión Media**. También supera nuestra hipótesis conservadora de Fase 3 (`~0.85`), porque las ventanas cortas de cliente detectan rápidamente picos de monto por tarjetas robadas mientras que las ventanas de 7 y 30 días de terminal capturan los días 8 a 28 de cada compromiso sin depender de etiquetas futuras.
-4. **Confirmación en septiembre (`8–30 sep`):** los cinco modelos replican prácticamente al milímetro sus resultados de agosto (`C`: `0.9019` AUC / `0.7278` AP; `A en producción`: `0.7666` / `0.1520`), confirmando ausencia de sobreajuste temporal.
+4. **Confirmación en septiembre (`8–30 sep`):** los promedios de los cinco modelos son muy parecidos a los de agosto (`C`: `0.9019` AUC / `0.7278` AP; `A en producción`: `0.7666` / `0.1520`), sin señales de que el resultado dependa del mes elegido.
 
 ---
 
