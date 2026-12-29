@@ -69,14 +69,15 @@ La derivación completa está en la [sección 6](#6-la-biblioteca-pit-matemátic
 
 Una variable tiene **fuga temporal** (*temporal data leakage*) cuando usa información que todavía no existía en el momento $t$ de la predicción. En detección de fraude aparecen dos fugas distintas:
 
-1. **Fuga obvia (promedios de toda la tabla):** agregar con `groupby(...).transform("mean")` sobre el historial completo. Para una transacción $i$ en la terminal $e$, el promedio global incluye la propia etiqueta $y_i$ y todas las transacciones futuras:
+**1. Fuga obvia (promedios de toda la tabla).** Agregar con `groupby(...).transform("mean")` sobre el historial completo. Para una transacción $i$ en la terminal $e$, el promedio global incluye la propia etiqueta $y_i$ y todas las transacciones futuras:
 
-   ```math
-   \bar{y}_e = \frac{1}{n_e}\left(y_i + \sum_{j \neq i} y_j\right)
-   ```
+```math
+\bar{y}_e = \frac{1}{n_e}\left(y_i + \sum_{j \neq i} y_j\right)
+```
 
-   Aunque $n_e$ sea grande y el peso de $y_i$ sea pequeño (o incluso quitando la propia fila), los fraudes futuros de la misma terminal siguen dentro de la variable.
-2. **Fuga sutil (demora en conocer la etiqueta):** la transacción de ayer ya ocurrió, pero todavía nadie sabe si fue fraude porque la confirmación llega días después mediante la queja del cliente, el contracargo o la investigación del banco.
+Aunque $n_e$ sea grande y el peso de $y_i$ sea pequeño (o incluso quitando la propia fila), los fraudes futuros de la misma terminal siguen dentro de la variable.
+
+**2. Fuga sutil (demora en conocer la etiqueta).** La transacción de ayer ya ocurrió, pero todavía nadie sabe si fue fraude porque la confirmación llega días después mediante la queja del cliente, el contracargo o la investigación del banco.
 
 > **Regla fundamental del proyecto:** cada dato tiene dos fechas —**cuándo ocurrió** el evento y **cuándo se conoció**—. Toda variable histórica se corta por la segunda.
 
@@ -169,19 +170,21 @@ Cada gráfica exploratoria incluye aserciones (`assert`) sobre valores de contro
 </p>
 
 - **Controles verificados:** mediana de **171 transacciones por terminal** (media: 175.4; rango: 47–376) y **347 por cliente** (media: 351.5; rango: 1–767).
-- **Por qué 1 día queda vacío en ~38% y 7 días en ~0.2%:** una terminal mediana registra $\lambda = 171 / 183 \approx 0.934$ transacciones por día. Bajo un proceso aproximadamente Poisson, la probabilidad de que una ventana de $w$ días quede vacía decae exponencialmente:
 
-  ```math
-  P(N_w = 0) = e^{-\lambda w}
-  ```
+**Por qué 1 día queda vacío en ~38% y 7 días en ~0.2%.** Una terminal mediana registra $\lambda = 171 / 183 \approx 0.934$ transacciones por día. Bajo un proceso aproximadamente Poisson, la probabilidad de que una ventana de $w$ días quede vacía decae exponencialmente:
 
-  ```math
-  P(N_1 = 0) \approx e^{-0.934} \approx 0.393
-  \qquad
-  P(N_7 = 0) \approx e^{-6.54} \approx 0.0014
-  ```
+```math
+P(N_w = 0) = e^{-\lambda w}
+```
 
-  Medido desde junio: **37.56%** con 1 día y **0.21%** con 7 días. Además, 75.1% de los días-terminal tienen como máximo una transacción.
+```math
+P(N_1 = 0) \approx e^{-0.934} \approx 0.393
+\qquad
+P(N_7 = 0) \approx e^{-6.54} \approx 0.0014
+```
+
+Medido desde junio: **37.56%** con 1 día y **0.21%** con 7 días. Además, 75.1% de los días-terminal tienen como máximo una transacción.
+
 - **Conclusión (`[Dato] → [Decisión]`):** En una ventana de 1 día el riesgo estimado suele ser indefinido ($0/0$) o de varianza extrema (solo `0.0` o `1.0` cuando $n = 1$) → **(1) Codificar las ventanas vacías ($n = 0$) como `NaN` —nunca como `0`—** para no confundir «ausencia de historia» con «terminal segura» (aprovechando el manejo nativo de `NaN` en `HistGradientBoostingClassifier`); **(2) entregar siempre el conteo `n` junto a cada tasa** para que los árboles ponderen el soporte muestral; y **(3) apoyarse en ventanas más largas de 7 y 30 días** (~6.5 y ~28 tx de mediana por terminal) como señal principal.
 
 ### 4.3 Gráfica 3 — Empates en el segundo exacto ([`scripts/grafica3_empates.py`](scripts/grafica3_empates.py))
