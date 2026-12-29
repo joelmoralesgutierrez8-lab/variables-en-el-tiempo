@@ -272,7 +272,7 @@ El promedio de toda la tabla mezcla los tres grupos con la propia etiqueta:
 
 ```math
 \bar{y}_e = \frac{1}{n_e} \left(
-\underbrace{\sum_{j \in P} y_j}_{\text{legítimo}}
+\underbrace{\sum_{j \in P} y_j}_{\text{pasado conocido}}
 + \underbrace{\sum_{j \in G} y_j}_{\text{fuga sutil}}
 + \underbrace{y_i}_{\text{propia etiqueta}}
 + \underbrace{\sum_{j \in F} y_j}_{\text{futuro}}
@@ -298,9 +298,9 @@ El lado izquierdo es el entrenamiento en lote y el derecho, el servicio en produ
 **6. Costo.** Con $N$ eventos y $Q$ consultas, el filtro directo recorre la tabla en cada consulta; los acumulados solo ordenan y leen una vez:
 
 ```math
-T_{\text{lenta}} = O(Q N)
+T_{\text{filtro}} = O(Q N)
 \qquad
-T_{\text{rápida}} = O\big((N + Q) \log (N + Q)\big)
+T_{\text{acumulados}} = O\big((N + Q) \log (N + Q)\big)
 ```
 
 ### Arquitectura: una sola función para entrenar y servir
