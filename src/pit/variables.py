@@ -1,7 +1,3 @@
-"""Construcción de la matriz completa de variables sin fuga temporal (point-in-time).
-
-Una sola función (`construir_variables`) para entrenamiento en lote y servicio en producción.
-"""
 
 from __future__ import annotations
 
