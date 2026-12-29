@@ -4,6 +4,9 @@ import pytest
 from pit.variables import construir_variables
 
 
+pytestmark = pytest.mark.datos
+
+
 @pytest.fixture(scope="module")
 def tabla():
     return pd.read_parquet("data/transacciones.parquet")

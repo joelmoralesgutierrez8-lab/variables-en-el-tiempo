@@ -10,6 +10,7 @@ def tabla():
     return pd.read_parquet("data/transacciones.parquet")
 
 
+@pytest.mark.datos
 @pytest.mark.parametrize("entidad, valor, ventana, demora", [
     ("TERMINAL_ID", "TX_FRAUD", 7, 7),
     ("TERMINAL_ID", "TX_FRAUD", 1, 0),
