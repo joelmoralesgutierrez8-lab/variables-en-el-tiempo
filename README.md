@@ -35,6 +35,30 @@ Al evaluar el mismo modelo ([`HistGradientBoostingClassifier`](https://scikit-le
 - **La fuga sutil (`B` vs. `C`):** calcular ventanas temporales correctas pero olvidando la demora de 7 días en confirmar el fraude infla artificialmente el rendimiento a **0.9850 de ROC-AUC** y **0.8926 de AP** (+0.0833 AUC y +0.1693 AP de ventaja ilusoria).
 - **El modelo honesto (`C`):** entrenado y servido con la biblioteca `pit` (ventanas de 1, 7 y 30 días, demora 0 para montos de cliente y demora 7 días para riesgo de terminal) entrega **0.9017 de ROC-AUC** y **0.7233 de AP** en agosto —confirmado en septiembre con **0.9019 / 0.7278**—, superando al modelo con fuga en producción por **+0.1369 en ROC-AUC** y **5× en Precisión Media**.
 
+### El resultado en ecuaciones
+
+Una variable histórica es válida si solo usa etiquetas que ya se conocían en el instante $t$. Para una entidad $e$, una ventana $w$ y una demora de confirmación $\delta$:
+
+```math
+r_e(t; w, \delta) = \frac{\sum_{j \in J} y_j}{|J|},
+\qquad
+J = \left\lbrace j : e_j = e,\ \ t - \delta - w \le t_j < t - \delta \right\rbrace
+```
+
+La diferencia entre lo que el modelo con fuga promete y lo que entrega en producción (agosto) es:
+
+```math
+\Delta_{\text{fuga}} = \text{AUC}(A) - \text{AUC}(A_{\text{prod}}) = 0.9813 - 0.7648 = 0.2165
+```
+
+Y lo que se infla solo por ignorar la demora de la etiqueta:
+
+```math
+\Delta_{\text{demora}} = \text{AUC}(B) - \text{AUC}(C) = 0.9850 - 0.9017 = 0.0833
+```
+
+La derivación completa está en la [sección 6](#6-la-biblioteca-pit-matemáticas-arquitectura-y-velocidad-fases-46) y las métricas, en la [sección 8](#8-experimento-final-agosto-y-confirmación-en-septiembre-fase-7).
+
 <p align="center">
   <img src="reports/fase7_comparacion_modelos.png" alt="Comparación de ROC-AUC y Precisión Media para las 5 configuraciones en agosto y septiembre" width="100%" />
 </p>
@@ -47,7 +71,9 @@ Una variable tiene **fuga temporal** (*temporal data leakage*) cuando usa inform
 
 1. **Fuga obvia (promedios de toda la tabla):** agregar con `groupby(...).transform("mean")` sobre el historial completo. Para una transacción $i$ en la terminal $e$, el promedio global incluye la propia etiqueta $y_i$ y todas las transacciones futuras:
 
-   $$\bar{y}_e = \frac{1}{n_e}\left(y_i + \sum_{j \neq i} y_j\right)$$
+   ```math
+   \bar{y}_e = \frac{1}{n_e}\left(y_i + \sum_{j \neq i} y_j\right)
+   ```
 
    Aunque $n_e$ sea grande y el peso de $y_i$ sea pequeño (o incluso quitando la propia fila), los fraudes futuros de la misma terminal siguen dentro de la variable.
 2. **Fuga sutil (demora en conocer la etiqueta):** la transacción de ayer ya ocurrió, pero todavía nadie sabe si fue fraude porque la confirmación llega días después mediante la queja del cliente, el contracargo o la investigación del banco.
@@ -67,9 +93,23 @@ Consideremos una terminal con seis transacciones y el objetivo de predecir la de
 | **20** | **1 (fraude)** | Sí *(propia fila)* | No | No | $20 \ge 13$: es la propia transacción que se predice |
 | 25 | 0 (legítima) | Sí *(futuro)* | No | No | $25 \ge 13$: aún no ocurre el día 20 |
 
-- **Con fuga (promedio de toda la tabla):** $\frac{1 + 0 + 1 + 1 + 1 + 0}{6} = \frac{4}{6} = \frac{2}{3} \approx 0.6667$ (66.67%).
-- **Con fuga sutil (7 días sin demora, $[13, 20)$):** solo entra el día 15 $\implies \frac{1}{1} = 1.0000$ (100%).
-- **Sin fuga (ventana correcta $[20 - 7 - 7,\; 20 - 7) = [6, 13)$):** entran los días 8 y 11 $\implies n = 2,\; \text{fraudes} = 1,\; \text{riesgo} = \frac{1}{2} = 0.5000$ (50.00%).
+**Con fuga (promedio de toda la tabla).** Entran las seis transacciones:
+
+```math
+\bar{y}_e = \frac{1 + 0 + 1 + 1 + 1 + 0}{6} = \frac{4}{6} \approx 0.6667
+```
+
+**Con fuga sutil (7 días sin demora).** En $[13, 20)$ solo entra el día 15:
+
+```math
+r_e(20; 7, 0) = \frac{1}{1} = 1.0000
+```
+
+**Sin fuga (ventana correcta).** El intervalo es $[20 - 7 - 7, 20 - 7) = [6, 13)$ y entran los días 8 y 11:
+
+```math
+r_e(20; 7, 7) = \frac{0 + 1}{2} = 0.5000
+```
 
 Este cálculo manual sirve como primera prueba unitaria automatizada (`test_ejercicio_a_mano`) en [`tests/test_ventanas.py`](tests/test_ventanas.py).
 
@@ -129,9 +169,19 @@ Cada gráfica exploratoria incluye aserciones (`assert`) sobre valores de contro
 </p>
 
 - **Controles verificados:** mediana de **171 transacciones por terminal** (media: 175.4; rango: 47–376) y **347 por cliente** (media: 351.5; rango: 1–767).
-- **Por qué 1 día queda vacío en ~38% y 7 días en ~0.2%:** una terminal mediana registra $\lambda = 171 / 183 \approx 0.934$ tx/día. Bajo un proceso aproximadamente Poisson, la probabilidad de ventana vacía decae exponencialmente con el ancho $w$:
-  - $w = 1$ día: $P(N_1 = 0) \approx e^{-0.934} \approx 39.3\%$ (medido desde junio: **37.56%**; además, 75.1% de los días-terminal tienen $\le 1$ transacción).
-  - $w = 7$ días ($7\lambda \approx 6.54$): $P(N_7 = 0) \approx e^{-6.54} \approx 0.14\%$ (medido desde junio: **0.21%**).
+- **Por qué 1 día queda vacío en ~38% y 7 días en ~0.2%:** una terminal mediana registra $\lambda = 171 / 183 \approx 0.934$ transacciones por día. Bajo un proceso aproximadamente Poisson, la probabilidad de que una ventana de $w$ días quede vacía decae exponencialmente:
+
+  ```math
+  P(N_w = 0) = e^{-\lambda w}
+  ```
+
+  ```math
+  P(N_1 = 0) \approx e^{-0.934} \approx 0.393
+  \qquad
+  P(N_7 = 0) \approx e^{-6.54} \approx 0.0014
+  ```
+
+  Medido desde junio: **37.56%** con 1 día y **0.21%** con 7 días. Además, 75.1% de los días-terminal tienen como máximo una transacción.
 - **Conclusión (`[Dato] → [Decisión]`):** En una ventana de 1 día el riesgo estimado suele ser indefinido ($0/0$) o de varianza extrema (solo `0.0` o `1.0` cuando $n = 1$) → **(1) Codificar las ventanas vacías ($n = 0$) como `NaN` —nunca como `0`—** para no confundir «ausencia de historia» con «terminal segura» (aprovechando el manejo nativo de `NaN` en `HistGradientBoostingClassifier`); **(2) entregar siempre el conteo `n` junto a cada tasa** para que los árboles ponderen el soporte muestral; y **(3) apoyarse en ventanas más largas de 7 y 30 días** (~6.5 y ~28 tx de mediana por terminal) como señal principal.
 
 ### 4.3 Gráfica 3 — Empates en el segundo exacto ([`scripts/grafica3_empates.py`](scripts/grafica3_empates.py))
@@ -141,7 +191,7 @@ Cada gráfica exploratoria incluye aserciones (`assert`) sobre valores de contro
 </p>
 
 - **Controles verificados:** **24 filas** en empate por terminal (0.0014%, 12 pares) y **58 filas** por cliente (0.0033%, 29 pares).
-- **Conclusión (`[Dato] → [Decisión]`):** Aunque las filas empatadas al segundo son mínimas y por sí solas casi no mueven el AUC, usar `<=` en lugar de `<` en el corte temporal haría que $t_j \le t_i$ se cumpla en el **100% de las filas** ($j = i$), inyectando la propia etiqueta $y_i$ en la variable predictora además de contaminar las transacciones simultáneas → **Imponer la regla estricta $t_j < t_i$** mediante intervalos semiabiertos $[t_i - \delta - w,\; t_i - \delta)$ con `allow_exact_matches=False` en [`pd.merge_asof`](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html).
+- **Conclusión (`[Dato] → [Decisión]`):** Aunque las filas empatadas al segundo son mínimas y por sí solas casi no mueven el AUC, usar `<=` en lugar de `<` en el corte temporal haría que $t_j \le t_i$ se cumpla en el **100% de las filas** ($j = i$), inyectando la propia etiqueta $y_i$ en la variable predictora además de contaminar las transacciones simultáneas → **Imponer la regla estricta $t_j < t_i$** mediante intervalos semiabiertos $[t_i - \delta - w, t_i - \delta)$ con `allow_exact_matches=False` en [`pd.merge_asof`](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html).
 
 ---
 
@@ -176,15 +226,79 @@ Antes de construir la biblioteca libre de fuga, se replicó deliberadamente el e
 
 ### Formulación matemática
 
-Para una entidad $e$ (cliente o terminal), se define el acumulado de $x$ **estrictamente antes** de $t$:
+**1. Acumulado estrictamente anterior.** Para una entidad $e$ (cliente o terminal) y un valor $x$, se suma todo lo ocurrido antes de $t$, sin incluir $t$:
 
-$$S_e(t) = \sum_{i:\; e_i = e,\; t_i < t} x_i$$
+```math
+S_e^{x}(t) = \sum_{j : e_j = e, \ t_j < t} x_j
+```
 
-Con demora $\delta$ y ventana $w$, el acumulado dentro del intervalo semiabierto $[t - \delta - w,\; t - \delta)$ es la resta de dos lecturas en los extremos:
+**2. Ventana con demora.** La suma en el intervalo semiabierto $[t - \delta - w, t - \delta)$ es la resta de dos lecturas en los extremos, la misma idea del teorema fundamental del cálculo:
 
-$$\text{suma}_e(t;\, w, \delta) = S_e(t - \delta) - S_e(t - \delta - w)$$
+```math
+\sum_{j : e_j = e, \ t - \delta - w \le t_j < t - \delta} x_j
+= S_e^{x}(t - \delta) - S_e^{x}(t - \delta - w)
+```
 
-- Con $x_i = 1$ se obtiene el conteo $n$; con $x_i = y_i$ se obtiene el total $s$; y la media es $s / n$ si $n > 0$ o `NaN` si $n = 0$.
+**3. Conteo y media.** Con $x_j = 1$ se obtiene el conteo $n_e$; con el valor de interés (el monto $m_j$ o la etiqueta $y_j$) se obtiene la suma, y de ahí la media:
+
+```math
+n_e(t; w, \delta) = S_e^{1}(t - \delta) - S_e^{1}(t - \delta - w)
+```
+
+```math
+\bar{x}_e(t; w, \delta) =
+\begin{cases}
+\dfrac{S_e^{x}(t - \delta) - S_e^{x}(t - \delta - w)}{n_e(t; w, \delta)} & \text{si } n_e(t; w, \delta) > 0 \\[2ex]
+\text{NaN} & \text{si } n_e(t; w, \delta) = 0
+\end{cases}
+```
+
+La demora es $\delta = 0$ para el monto del cliente, que se conoce al instante, y $\delta = 7$ días para el riesgo de la terminal.
+
+**4. Qué contiene el promedio con fuga.** Al predecir la transacción $i$ en el instante $t$, las demás transacciones de la entidad se separan en pasado confirmado $P$, pasado sin confirmar $G$ y futuro $F$:
+
+```math
+P = \left\lbrace j : t_j < t - \delta \right\rbrace
+\qquad
+G = \left\lbrace j : t - \delta \le t_j < t \right\rbrace
+\qquad
+F = \left\lbrace j \ne i : t_j \ge t \right\rbrace
+```
+
+El promedio de toda la tabla mezcla los tres grupos con la propia etiqueta:
+
+```math
+\bar{y}_e = \frac{1}{n_e} \left(
+\underbrace{\sum_{j \in P} y_j}_{\text{legítimo}}
++ \underbrace{\sum_{j \in G} y_j}_{\text{fuga sutil}}
++ \underbrace{y_i}_{\text{propia etiqueta}}
++ \underbrace{\sum_{j \in F} y_j}_{\text{futuro}}
+\right)
+```
+
+En el ejemplo del día 20, los días 3, 8 y 11 son $P$, el 15 es $G$ y el 25 es $F$:
+
+```math
+\bar{y}_e = \frac{(1 + 0 + 1) + 1 + 1 + 0}{6} = \frac{4}{6}
+```
+
+Solo el primer término existe en producción. Quitar la propia fila elimina $y_i$, pero deja la fuga sutil y el futuro.
+
+**5. Condición de no fuga.** Sea $E$ la tabla completa y $K_t(E)$ la tabla como se conocía en $t$: solo eventos con $t_j < t$, y etiquetas solo si $t_j < t - \delta$. Una función de variables $\varphi$ no tiene fuga si, para toda consulta $q$ hecha en $t$:
+
+```math
+\varphi(q, E) = \varphi(q, K_t(E))
+```
+
+El lado izquierdo es el entrenamiento en lote y el derecho, el servicio en producción. Es la igualdad que comprueba `test_en_lote_igual_a_una_por_una`.
+
+**6. Costo.** Con $N$ eventos y $Q$ consultas, el filtro directo recorre la tabla en cada consulta; los acumulados solo ordenan y leen una vez:
+
+```math
+T_{\text{lenta}} = O(Q N)
+\qquad
+T_{\text{rápida}} = O\big((N + Q) \log (N + Q)\big)
+```
 
 ### Arquitectura: una sola función para entrenar y servir
 
@@ -254,6 +368,38 @@ flowchart LR
 
 Todas las filas se entrenan y evalúan con [`scripts/fase7_experimento.py`](scripts/fase7_experimento.py) usando exactamente los mismos hiperparámetros (`HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05)`) y promediando 3 semillas (`0, 1, 2`).
 
+El hueco garantiza que las etiquetas del final del entrenamiento ya se conocían al empezar la prueba:
+
+```math
+\min(t_{\text{prueba}}) \ge \max(t_{\text{entrenamiento}}) + \delta
+```
+
+### Métricas
+
+**ROC-AUC.** Probabilidad de que un fraude reciba una puntuación mayor que una transacción legítima, ambas elegidas al azar:
+
+```math
+\text{AUC} = P(s^{+} > s^{-}) + \tfrac{1}{2} P(s^{+} = s^{-})
+```
+
+**Precisión media (AP).** Promedio de la precisión $P_k$ en cada umbral $k$, ponderado por el aumento del recall $R_k$:
+
+```math
+\text{AP} = \sum_{k} (R_k - R_{k-1}) P_k,
+\qquad
+P_k = \frac{TP_k}{TP_k + FP_k},
+\qquad
+R_k = \frac{TP_k}{TP_k + FN_k}
+```
+
+Un modelo que puntúa al azar obtiene un AUC de 0.5, pero su AP es apenas la proporción de fraude. En agosto:
+
+```math
+\text{AP}_{\text{azar}} \approx \pi = \frac{2043}{229584} \approx 0.0089
+```
+
+Por eso el AP distingue mejor a los modelos cuando el fraude es tan raro.
+
 ### Tabla completa de resultados ([`reports/fase7_resultados.csv`](reports/fase7_resultados.csv))
 
 | Clave | Se entrena con | Se evalúa con | ROC-AUC ago | AP ago | ROC-AUC sep | AP sep | Qué responde |
@@ -263,6 +409,19 @@ Todas las filas se entrenan y evalúan con [`scripts/fase7_experimento.py`](scri
 | **A en producción** | Promedios/conteos de toda la tabla | Esas columnas, solo pasado conocido | **0.7648** | **0.1453** | **0.7666** | **0.1520** | El desempeño que de verdad entregarías |
 | **B** | Ventanas 1/7/30d **sin demora** | Lo mismo (fuga sutil) | 0.9850 | 0.8926 | 0.9851 | 0.9023 | ¿Cuánto infla la fuga sutil de etiquetas? |
 | **C** | Ventanas 1/7/30d **con demora 7d** | Lo mismo (**modelo honesto**) | **0.9017** | **0.7233** | **0.9019** | **0.7278** | El modelo honesto utilizable en producción |
+
+### Diferencias en agosto
+
+```math
+\begin{aligned}
+\text{AUC}(A) - \text{AUC}(A_{\text{prod}}) &= 0.9813 - 0.7648 = 0.2165 \\
+\text{AP}(A) - \text{AP}(A_{\text{prod}}) &= 0.4189 - 0.1453 = 0.2736 \\
+\text{AUC}(B) - \text{AUC}(C) &= 0.9850 - 0.9017 = 0.0833 \\
+\text{AP}(B) - \text{AP}(C) &= 0.8926 - 0.7233 = 0.1693 \\
+\text{AUC}(C) - \text{AUC}(A_{\text{prod}}) &= 0.9017 - 0.7648 = 0.1369 \\
+\text{AP}(C) \, / \, \text{AP}(A_{\text{prod}}) &= 0.7233 \, / \, 0.1453 \approx 4.98
+\end{aligned}
+```
 
 ### Explicación de cada diferencia
 
